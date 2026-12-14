@@ -532,6 +532,14 @@ body.pv-open{overflow:hidden}
 .log-m2{font-size:14px;margin:2px 0 10px;color:var(--text)}.log-m2 b{color:var(--accent)}.log-m2 small{color:var(--muted);font-size:12px}
 .log-chips .chip small{font-size:11px;opacity:.85}
 .plan-leg{font-size:12px;font-style:italic;color:var(--muted);margin:8px 4px 0;line-height:1.35}
+/* Importer une note préparée (code à coller) */
+.bottom .btn.btn-imp{flex:0 0 auto;width:auto;padding:0 12px}
+.imp-aide{font-size:14px;color:var(--muted);margin:0 0 10px;line-height:1.35}
+#impCode{min-height:104px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:16px;line-height:1.25;word-break:break-all}
+.imp-coller{width:100%;margin-top:8px}
+.imp-msg{font-size:14px;min-height:20px;margin:10px 2px 12px;color:var(--muted);line-height:1.35;overflow-wrap:anywhere}
+.imp-msg.ok{color:#7be0a4;font-weight:600}
+.imp-msg.ko{color:#ff8f8f;font-weight:600}
 
 /* Triangles des menus plus grands (doigt) */
 .rb-ico,.room-bar .rb-ico{width:26px;flex:none;font-size:24px;line-height:1;text-align:center}
@@ -1436,7 +1444,7 @@ function renderHome(){
     <div id="liste">${listeHTML(filtrer())}</div>
     <button class="sync" id="sync" data-act="diag">${syncTxt()}</button>
   </main>
-  <div class="bottom"><button class="btn" data-act="new">＋ Nouvelle note de devis</button></div>`;
+  <div class="bottom"><button class="btn sec btn-imp" data-act="importer">📥 Importer</button><button class="btn" data-act="new">＋ Nouvelle note de devis</button></div>`;
 }
 
 function listeHTML(list){
@@ -2407,6 +2415,7 @@ document.addEventListener("click", e => {
     case "catEdit": catSheet(b.dataset.k); break;
     case "catAdd": catSheet(null); break;
     case "new": ui.newType = "reno-elec"; ui.nClient = ui.nAdr = ui.nTel = ""; go("new"); break;
+    case "importer": impSheet(); break;
     case "pickType":
       ui.newType = b.dataset.id; renderNew(); break;
     case "create": {
@@ -3559,6 +3568,107 @@ async function svgRestaure(f){
     svgVoile("Sauvegarde remise ✓" + (manque ? ` (${manque} photo${manque > 1 ? "s" : ""} ou document${manque > 1 ? "s" : ""} introuvable${manque > 1 ? "s" : ""} sur le Drive)` : "") + (docsOk ? "" : " Les documents PDF n'ont pas pu être remis."));
     setTimeout(() => location.reload(), manque || !docsOk ? 4000 : 1200);   // l'appli redémarre sur les données remises
   }catch(e){ svg.encours = false; svgVoile(null); svgDit(""); svgSheet(); svgDit("Restauration impossible, rien n'a été changé. " + svgMessage(e), true); svgLigneMaj(); }
+}
+
+/* ---------- Importer une note préparée (code à coller) ----------
+   Une note préparée à partir d'un plan arrive sous forme de code : « AZEREM1.<contenu>.<somme de contrôle> ».
+   L'import AJOUTE une note à la liste : aucune autre donnée de l'appli n'est lue, modifiée ni effacée.
+   Rien de ce qui vient du code n'est repris tel quel : chaque champ est recopié un par un (textes bornés, nombres vérifiés,
+   prestations connues du catalogue seulement) et tous les identifiants sont refaits. */
+function impSomme(s){ let h = 0x811c9dc5; for(let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, "0"); }
+const impTxt = (v, max) => typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").slice(0, max) : "";
+const impNb = (v, min, max, dec) => { if(typeof v !== "number" || !isFinite(v) || v < min || v > max) return null; const k = Math.pow(10, dec || 2); return Math.round(v * k) / k; };
+const impA = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+function impLigne(sl, p){
+  if(!sl || typeof sl !== "object") return null;
+  const k = impA(CATALOGUE, sl.presta) ? sl.presta : null, lib = impTxt(sl.libelle, 120).trim();
+  if(!k && !lib) return null;
+  const l = newLigne(k, p); if(!k) l.libelle = lib;
+  const q = impNb(sl.qte, 0, 100000); if(q != null) l.qte = q;
+  if(impA(POSE_NOM, sl.pose)) l.pose = sl.pose;
+  l.note = impTxt(sl.note, 2000);
+  if(typeof sl.noteOn === "boolean") l.noteOn = sl.noteOn;
+  if(sl.saillie === true && k && SAILLIE.includes(k)) l.saillie = true;
+  if(k && Array.isArray(sl.opts)){ const ok = optsDe(k), o = ok.filter(v => sl.opts.includes(v)); if(o.length) l.opts = o; }
+  return l;
+}
+function impNote(o){
+  const t = TYPES.find(x => x.id === o.type); if(!t) throw new Error("Code illisible (type de note inconnu).");
+  const now = Date.now();
+  const d = {id: uid(), type: t.id, client: impTxt(o.client, 120).trim(), adresse: impTxt(o.adresse, 200).trim(), tel: impTxt(o.tel, 40).trim(),
+    note: impTxt(o.note, 4000), cree: now, maj: now, pieces: []};
+  const src = (Array.isArray(o.pieces) ? o.pieces : []).filter(p => p && typeof p === "object").slice(0, t.sansPieces ? 1 : 60);
+  const op = o.plan && typeof o.plan === "object" ? o.plan : {}, plan = {};
+  src.forEach(sp => {
+    const p = newPiece(t.sansPieces ? "Intervention" : impTxt(sp.nom, 60).trim() || "Pièce");
+    p.etage = impTxt(sp.etage, 40).trim(); p.note = impTxt(sp.note, 2000);
+    if(typeof sp.noteOn === "boolean") p.noteOn = sp.noteOn;
+    const S = impNb(sp.surface, 0.01, 100000);
+    if(t.general){ const L = impNb(sp.long, 0.01, 1000), l = impNb(sp.larg, 0.01, 1000), H = impNb(sp.haut, 0.01, 100), F = impNb(sp.surfForce, 0.01, 100000);
+      if(L) p.long = L; if(l) p.larg = l; if(H) p.haut = H; if(F) p.surfForce = F;
+      const v = F || (L && l ? Math.round(L * l * 100) / 100 : S); if(v) p.surface = v; }
+    else if(S && !t.sansPieces) p.surface = S;
+    (Array.isArray(sp.lignes) ? sp.lignes : []).slice(0, 300).forEach(sl => { const l = impLigne(sl, p); if(l) p.lignes.push(l); });
+    if(!t.sansPieces){ p.replie = true;   // la note s'ouvre avec toutes les pièces repliées : on les voit d'un coup d'œil
+      const q = impA(op, sp.id) ? op[sp.id] : null;
+      if(q && typeof q === "object"){ const x = impNb(q.x, 0, PLAN_M), y = impNb(q.y, 0, PLAN_M), r = impNb(q.r, 0.02, 50, 4);
+        if(x != null && y != null) plan[p.id] = {x, y, r: r || 1}; } }
+    d.pieces.push(p);
+  });
+  if(t.sansPieces && !d.pieces.length) d.pieces.push(newPiece("Intervention"));
+  if(Object.keys(plan).length) d.plan = plan;
+  if(t.general && o.logement && typeof o.logement === "object"){ const g = o.logement, L = logement(d);
+    const h = impNb(typeof g.hsp === "string" ? parseFloat(g.hsp.replace(",", ".")) : g.hsp, 0.5, 20); if(h) L.hsp = nb(h);
+    const e = impNb(typeof g.etages === "string" ? parseInt(g.etages, 10) : g.etages, 1, 99); if(e) L.etages = String(Math.round(e));
+    L.note = impTxt(g.note, 4000); }
+  return d;
+}
+/* Texte collé → note prête à ajouter. Le code peut être entouré d'autre texte ou coupé par des retours à la ligne. */
+function impLire(texte){
+  const brut = String(texte || "").replace(/[\s​-‍⁠﻿]/g, "");
+  if(!brut) throw new Error("Colle d'abord le code.");
+  const m = /AZEREM(\d+)\.([A-Za-z0-9_\-+\/]+)=*\.([0-9a-fA-F]{8})/.exec(brut);
+  if(!m) throw new Error(/AZEREM\d/.test(brut) ? "Le code est incomplet. Recopie-le en entier." : "Je ne trouve pas de code de note dans ce texte. Il commence par AZEREM1.");
+  if(m[1] !== "1") throw new Error("Ce code demande une version plus récente de l'appli. Ferme et rouvre l'appli, puis réessaie.");
+  const corps = m[2].replace(/\+/g, "-").replace(/\//g, "_"), somme = m[3].toLowerCase();
+  if(impSomme(corps) !== somme) throw new Error("Le code est incomplet ou abîmé. Recopie-le en entier.");
+  let o;
+  try{ const bin = atob(corps.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - corps.length % 4) % 4));
+    const oct = new Uint8Array(bin.length); for(let i = 0; i < bin.length; i++) oct[i] = bin.charCodeAt(i);
+    o = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(oct)); }
+  catch(e){ throw new Error("Code illisible."); }
+  if(!o || typeof o !== "object" || o.v !== 1 || !o.note || typeof o.note !== "object") throw new Error("Code illisible.");
+  const d = impNote(o.note); d.imp = somme;   // d.imp : sert seulement à reconnaître une note déjà importée
+  return d;
+}
+function impResume(d){ const t = typeOf(d.type), n = d.pieces.length, np = d.plan ? Object.keys(d.plan).length : 0, nl = d.pieces.reduce((s, p) => s + p.lignes.length, 0);
+  return [t.nom, d.client, d.adresse, t.sansPieces ? "" : `${n} pièce${n > 1 ? "s" : ""}`, np ? "plan inclus" : "", nl ? `${nl} prestation${nl > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · "); }
+function impAjoute(d){ db.devis.push(d); save(); cloudSave(d.id); closeSheet(); ui.pieceId = null; ui.logOuvert = undefined; go("devis", {id: d.id}); toast("Note importée ✓"); }
+function impSheet(){
+  const s = sheet(`<h3>Importer une note préparée</h3>
+    <p class="imp-aide">Copie le code reçu, puis colle-le ici. La note s'ajoute à ta liste, rien d'autre ne change.</p>
+    <textarea class="t" id="impCode" placeholder="AZEREM1…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Code de la note"></textarea>
+    <button class="btn sec imp-coller" data-s="coller">📋 Coller le code</button>
+    <p class="imp-msg" id="impMsg" aria-live="polite"></p>
+    <div class="row2"><button class="btn sec" data-s="no">Annuler</button><button class="btn" data-s="ok" disabled>Importer</button></div>`);
+  const ta = s.querySelector("#impCode"), msg = s.querySelector("#impMsg"), ok = s.querySelector('[data-s="ok"]');
+  let pret = null;
+  const dit = (txt, cls) => { msg.textContent = txt; msg.className = "imp-msg" + (cls ? " " + cls : ""); };
+  const lire = () => { pret = null;
+    if(!ta.value.trim()) dit("");
+    else try{ pret = impLire(ta.value); dit("✓ " + impResume(pret), "ok"); }catch(e){ dit(e.message || "Code illisible.", "ko"); }
+    ok.disabled = !pret; };
+  ta.addEventListener("input", lire);
+  s.querySelector('[data-s="coller"]').onclick = async () => {
+    try{ const t = await navigator.clipboard.readText(); if(!t) throw new Error("vide"); ta.value = t; lire(); }
+    catch(e){ dit("Appuie longtemps dans la case, puis touche « Coller »."); ta.focus(); } };
+  s.querySelector('[data-s="no"]').onclick = closeSheet;
+  ok.onclick = () => { const d = pret; if(!d) return;
+    if(!db.devis.some(x => x.imp && x.imp === d.imp)){ impAjoute(d); return; }
+    const c = sheet(`<h3>Cette note est déjà dans ta liste</h3><p class="imp-aide">Tu l'as déjà importée. L'ajouter une deuxième fois ?</p>
+      <div class="row2"><button class="btn sec" data-s="no">Annuler</button><button class="btn" data-s="ok">Ajouter quand même</button></div>`);
+    c.querySelector('[data-s="no"]').onclick = closeSheet;
+    c.querySelector('[data-s="ok"]').onclick = () => impAjoute(d); };
 }
 
 listes = oLoad(LS_KEY); codes = oLoad(CD_KEY);
